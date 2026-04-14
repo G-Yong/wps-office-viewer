@@ -2,18 +2,23 @@
   "name": "office-viewer",
   "displayName": "Office 文档查看 (WPS/MS Office)",
   "description": "在 VS Code 中打开 Word/Excel/PPT 时启动 WPS 或 Microsoft Office，并在编辑器区域显示关联面板",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "zeroxin",
   "icon": "icon.ico",
   "repository": {
     "type": "git",
     "url": "https://github.com/xin-521/wps-office-viewer.git"
   },
+  "markdown": "README.md",
+  "bugs": {
+    "url": "https://github.com/xin-521/wps-office-viewer/issues"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Other"
+    "Other",
+    "Visualization"
   ],
   "activationEvents": [
     "onCustomEditor:wps-office-viewer.officeDoc",
@@ -97,11 +102,16 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
+    "watch": "tsc -watch -p ./",
+    "lint": "eslint src/**/*.ts",
+    "test": "npm run compile"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
     "@types/vscode": "^1.85.0",
+    "@typescript-eslint/eslint-plugin": "^7.0.0",
+    "@typescript-eslint/parser": "^7.0.0",
+    "eslint": "^8.56.0",
     "typescript": "^5.3.3"
   }
 }
