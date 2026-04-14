@@ -1,0 +1,102 @@
+{
+  "name": "office-viewer",
+  "displayName": "Office 文档查看 (WPS/MS Office)",
+  "description": "在 VS Code 中打开 Word/Excel/PPT 时启动 WPS 或 Microsoft Office，并在编辑器区域显示关联面板",
+  "version": "0.2.0",
+  "publisher": "zeroxin",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCustomEditor:wps-office-viewer.officeDoc",
+    "onCommand:wpsOfficeViewer.openInWps",
+    "onCommand:wpsOfficeViewer.selectOffice"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "wpsOfficeViewer.openInWps",
+        "title": "用 Office 打开当前文件"
+      },
+      {
+        "command": "wpsOfficeViewer.selectOffice",
+        "title": "Office: 选择打开程序"
+      },
+      {
+        "command": "wpsOfficeViewer.openWithWps",
+        "title": "用 WPS 打开当前文件"
+      },
+      {
+        "command": "wpsOfficeViewer.openWithMsOffice",
+        "title": "用 Microsoft Office 打开当前文件"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "wps-office-viewer.officeDoc",
+        "displayName": "Office 文档",
+        "selector": [
+          {
+            "filenamePattern": "*.doc"
+          },
+          {
+            "filenamePattern": "*.docx"
+          },
+          {
+            "filenamePattern": "*.xls"
+          },
+          {
+            "filenamePattern": "*.xlsx"
+          },
+          {
+            "filenamePattern": "*.ppt"
+          },
+          {
+            "filenamePattern": "*.pptx"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "configuration": {
+      "title": "Office 文档查看器",
+      "properties": {
+        "wpsOfficeViewer.preferredOffice": {
+          "type": "string",
+          "enum": ["auto", "wps", "msoffice"],
+          "default": "auto",
+          "description": "首选 Office 程序。auto 表示自动检测并使用已安装的程序。"
+        },
+        "wpsOfficeViewer.wpsOffice6Path": {
+          "type": "string",
+          "default": "",
+          "description": "WPS 安装目录下的 office6 文件夹完整路径。留空则自动在常见位置查找。"
+        },
+        "wpsOfficeViewer.msofficePath": {
+          "type": "string",
+          "default": "",
+          "description": "Microsoft Office 安装目录完整路径。留空则自动在常见位置查找。"
+        },
+        "wpsOfficeViewer.launchOnOpen": {
+          "type": "boolean",
+          "default": true,
+          "description": "在编辑器中打开文档时是否自动启动 Office。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.3.3"
+  }
+}
