@@ -6,7 +6,7 @@
 
 - 在 VS Code 编辑器中打开 Office 文档（.doc/.docx/.xls/.xlsx/.ppt/.pptx）
 - 自动检测并启动 WPS Office 或 Microsoft Office
-- 显示文档路径和启动状态
+- 显示文档路径和真实的启动状态（检测、启动、PID、退出码或具体错误）
 - 支持再次打开和在资源管理器中显示文档
 
 ## 安装要求
@@ -42,7 +42,7 @@
 | 设置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | wpsOfficeViewer.preferredOffice | string | "auto" | 首选 Office 程序（auto/wps/msoffice） |
-| wpsOfficeViewer.wpsOffice6Path | string | "" | WPS office6 文件夹路径（留空自动查找） |
+| wpsOfficeViewer.wpsOffice6Path | string | "" | WPS office6 文件夹路径（留空自动从注册表/常见目录查找） |
 | wpsOfficeViewer.msofficePath | string | "" | Microsoft Office 安装路径（留空自动查找） |
 | wpsOfficeViewer.launchOnOpen | boolean | true | 打开文档时是否自动启动 Office |
 
@@ -58,10 +58,16 @@
 ## 自动检测路径
 
 ### WPS Office
-扩展会自动在以下位置查找 WPS：
-```
-%LOCALAPPDATA%\Kingsoft\WPS Office\
-```
+Windows 上按以下顺序查找并启动 WPS：
+
+1. 设置项 `wpsOfficeViewer.wpsOffice6Path` 指定的目录（应包含 `wps.exe`）；
+2. Windows 注册表中 WPS 的文件关联命令，例如 `HKCR\ET.Xlsx.6\shell\open\command`；
+3. 注册表 `App Paths` 中的 `wps.exe` / `et.exe` / `wpp.exe`（当前用户、本机及 32 位视图）；
+4. 常见安装目录 `%LOCALAPPDATA%\Kingsoft\WPS Office\<版本>\office6`。
+
+通过注册表或目录找到 WPS 后，使用 WPS 当前注册的官方启动方式：`wps.exe /prometheus /wps|/et|/wpp "<文档>"`，不经过 cmd/PowerShell，也不会拼接 shell 命令。因此 WPS 升级换了版本目录后仍然可以自动找到新版本；手动配置的路径失效时也会自动回退到注册表。
+
+启动状态会区分“正在检测”“已启动（含 PID）”“启动进程正常退出”“启动进程异常退出（退出码）”“找不到可执行文件 / 无权限”等情况；详情和诊断信息会写入输出面板 `WPS Office Viewer`。修改 `wpsOfficeViewer` 设置后，已经打开的报错/待启动面板会自动重新检测。
 
 ### Microsoft Office
 扩展会自动在以下位置查找：

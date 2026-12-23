@@ -84,7 +84,7 @@
         "wpsOfficeViewer.wpsOffice6Path": {
           "type": "string",
           "default": "",
-          "description": "WPS 安装目录下的 office6 文件夹完整路径。留空则自动在常见位置查找。"
+          "description": "WPS 安装目录下的 office6 文件夹完整路径（应包含 wps.exe）。留空则优先从 Windows 注册表自动发现，再回退到常见安装目录。"
         },
         "wpsOfficeViewer.msofficePath": {
           "type": "string",
@@ -104,7 +104,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src/**/*.ts",
-    "test": "npm run compile"
+    "test": "npm run compile && node --test out/test/wps.test.js"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
