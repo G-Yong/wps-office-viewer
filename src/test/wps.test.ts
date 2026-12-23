@@ -10,11 +10,12 @@ import {
   splitWindowsCommandLine,
 } from "../commandLine";
 import type { RegistryReadResult, RegistryReader } from "../winRegistry";
-import { parseRegQueryDefaultOutput } from "../winRegistry";
+import { CachingRegistryReader, parseRegQueryDefaultOutput } from "../winRegistry";
 import type { LaunchStatus, WpsLaunchPlan } from "../wpsDiscovery";
-import { resolveWpsLaunchPlan } from "../wpsDiscovery";
+import { SUPPORTED_WPS_EXTENSIONS, resolveWpsLaunchPlan } from "../wpsDiscovery";
 import type { SpawnFunction } from "../wpsProcess";
 import { launchWpsProcess } from "../wpsProcess";
+import { LaunchDeduplicator, launchKey } from "../launchDeduplicator";
 
 class FakeRegistry implements RegistryReader {
   constructor(private readonly values: ReadonlyMap<string, string>) {}
@@ -120,7 +121,7 @@ test("known WPS ProgID still works when the default handler is another app", asy
   }
 });
 
-test("configured office6 path takes precedence and uses official switches", async () => {
+test("configured office6 path is used as a fallback with official switches", async () => {
   const office6 = "D:\\Tools\\WPS\\office6";
   const exe = path.join(office6, "wps.exe");
   const file = "D:\\票据\\book.xlsx";
@@ -136,6 +137,31 @@ test("configured office6 path takes precedence and uses official switches", asyn
   if (result.ok) {
     assert.equal(result.plan.source, "configured-path");
     assert.deepEqual(result.plan.args, ["/prometheus", "/et", file]);
+  }
+});
+
+test("a valid registry association wins over the manual version-specific fallback path", async () => {
+  const registryExe = "D:\\Apps\\WPS Office\\office6\\wps.exe";
+  const fallbackOffice6 = "D:\\Old\\WPS\\12.1.0.29161\\office6";
+  const fallbackExe = path.join(fallbackOffice6, "wps.exe");
+  const file = "D:\\票据\\book.xlsx";
+  const fake = registry({
+    "HKCR\\.xlsx": "ET.Xlsx.6",
+    "HKCR\\ET.Xlsx.6\\shell\\open\\command": `"${registryExe}" /prometheus /et "%1"`,
+  });
+
+  const result = await resolveWpsLaunchPlan(file, {
+    configuredPath: fallbackOffice6,
+    platform: "win32",
+    env: {},
+    registry: fake,
+    fileExists: (candidate) => candidate === registryExe || candidate === fallbackExe || candidate === file,
+  });
+
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.plan.source, "registry-association");
+    assert.equal(result.plan.executable, registryExe);
   }
 });
 
@@ -227,6 +253,140 @@ test("unsupported extensions and missing files fail before touching the registry
   if (!missing.ok) {
     assert.match(missing.message, /文件不存在/);
   }
+});
+
+test("non-Windows platforms fail with a clear message", async () => {
+  const result = await resolveWpsLaunchPlan("D:\\票据\\book.xlsx", {
+    configuredPath: "D:\\WPS\\office6",
+    platform: "linux",
+    env: {},
+    registry: registry({}),
+    fileExists: () => true,
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.match(result.message, /仅支持 Windows/);
+  }
+});
+
+test("new WPS-native, macro and template formats are mapped to the right module", async () => {
+  for (const ext of [".wps", ".wpt", ".et", ".ett", ".dps", ".dpt", ".docm", ".xlsm", ".pptm"]) {
+    assert.ok(SUPPORTED_WPS_EXTENSIONS.includes(ext), `missing ${ext}`);
+  }
+
+  const nativeCases: Array<{ ext: string; progId: string; module: string }> = [
+    { ext: ".wps", progId: "KWPS.Document.9", module: "wps" },
+    { ext: ".et", progId: "KET.Workbook.9", module: "et" },
+    { ext: ".dps", progId: "KWPP.Presentation.9", module: "wpp" },
+  ];
+  for (const { ext, progId, module } of nativeCases) {
+    const exe = "D:\\Apps\\WPS Office\\office6\\wps.exe";
+    const file = `D:\\票据\\sample${ext}`;
+    const fake = registry({
+      [`HKCR\\${ext}`]: progId,
+      [`HKCR\\${progId}\\shell\\open\\command`]: `"${exe}" /prometheus /${module} "%1"`,
+    });
+    const result = await resolveWpsLaunchPlan(file, {
+      configuredPath: "",
+      platform: "win32",
+      env: {},
+      registry: fake,
+      fileExists: (candidate) => candidate === exe || candidate === file,
+    });
+    assert.equal(result.ok, true, `${ext} should resolve`);
+    if (result.ok) {
+      assert.equal(result.plan.source, "registry-association");
+      assert.deepEqual(result.plan.args, ["/prometheus", `/${module}`, file]);
+    }
+  }
+});
+
+test("known macro/template ProgIDs work even when the default handler is not WPS", async () => {
+  const exe = "D:\\Apps\\WPS Office\\office6\\wps.exe";
+  const cases: Array<{ ext: string; progId: string; module: string }> = [
+    { ext: ".docm", progId: "WPS.Docm.6", module: "wps" },
+    { ext: ".dotx", progId: "WPS.Dotx.6", module: "wps" },
+    { ext: ".xlsm", progId: "ET.Xlsm.6", module: "et" },
+    { ext: ".xlsb", progId: "ET.Xlsb.6", module: "et" },
+    { ext: ".pptm", progId: "WPP.PPTM.6", module: "wpp" },
+  ];
+  for (const { ext, progId, module } of cases) {
+    const file = `D:\\票据\\sample${ext}`;
+    const fake = registry({
+      [`HKCR\\${ext}`]: "SomeOtherApp.File",
+      [`HKCR\\${progId}\\shell\\open\\command`]: `"${exe}" /prometheus /${module} "%1"`,
+    });
+    const result = await resolveWpsLaunchPlan(file, {
+      configuredPath: "",
+      platform: "win32",
+      env: {},
+      registry: fake,
+      fileExists: (candidate) => candidate === exe || candidate === file,
+    });
+    assert.equal(result.ok, true, `${ext} should resolve`);
+    if (result.ok) {
+      assert.deepEqual(result.plan.args, ["/prometheus", `/${module}`, file]);
+    }
+  }
+});
+
+test("CachingRegistryReader caches hits and misses for the TTL and skips unavailable errors", async () => {
+  let now = 1000;
+  let calls = 0;
+  const inner: RegistryReader = {
+    async readDefault() {
+      calls++;
+      if (calls === 1) {
+        return { ok: true, value: "first" };
+      }
+      if (calls === 2) {
+        return { ok: false, reason: "not-found", message: "missing" };
+      }
+      return { ok: false, reason: "unavailable", message: "timeout" };
+    },
+  };
+  const cached = new CachingRegistryReader(inner, 5000, () => now);
+
+  assert.deepEqual(await cached.readDefault("k"), { ok: true, value: "first" });
+  assert.deepEqual(await cached.readDefault("k"), { ok: true, value: "first" });
+  assert.equal(calls, 1);
+
+  now += 5001;
+  assert.equal((await cached.readDefault("k")).ok, false);
+  assert.equal((await cached.readDefault("k")).ok, false);
+  assert.equal(calls, 2);
+
+  now += 5001;
+  assert.equal((await cached.readDefault("k")).ok, false);
+  assert.equal(calls, 3);
+  // "unavailable" is not cached.
+  assert.equal((await cached.readDefault("k")).ok, false);
+  assert.equal(calls, 4);
+
+  cached.clear();
+  await cached.readDefault("k");
+  assert.equal(calls, 5);
+});
+
+test("LaunchDeduplicator suppresses rapid duplicate launches and forgets failures", () => {
+  let now = 1000;
+  const gate = new LaunchDeduplicator(3000, () => now);
+  const key = launchKey("D:\\票据\\BOOK.xlsx");
+  const sameKeyDifferentCase = launchKey("d:\\票据\\book.xlsx");
+  assert.equal(key, sameKeyDifferentCase);
+
+  assert.equal(gate.tryBegin(key), true);
+  assert.equal(gate.tryBegin(sameKeyDifferentCase), false);
+  assert.equal(gate.detail(key), undefined);
+  gate.setDetail(key, "command");
+  assert.equal(gate.detail(key), "command");
+
+  now += 2999;
+  assert.equal(gate.tryBegin(key), false);
+  now += 1;
+  assert.equal(gate.tryBegin(key), true);
+  gate.forget(key);
+  assert.equal(gate.tryBegin(key), true);
 });
 
 const samplePlan: WpsLaunchPlan = {

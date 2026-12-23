@@ -11,6 +11,43 @@ export interface RegistryReader {
   readDefault(key: string): Promise<RegistryReadResult>;
 }
 
+interface RegistryCacheEntry {
+  expiresAt: number;
+  result: RegistryReadResult;
+}
+
+/**
+ * WPS discovery reads several keys for every launch. Cache results briefly
+ * so opening a batch of documents does not start reg.exe for every lookup,
+ * while keeping the data fresh enough to notice a WPS upgrade quickly.
+ */
+export class CachingRegistryReader implements RegistryReader {
+  private readonly cache = new Map<string, RegistryCacheEntry>();
+
+  constructor(
+    private readonly inner: RegistryReader,
+    private readonly ttlMs = 5000,
+    private readonly now: () => number = () => Date.now()
+  ) {}
+
+  async readDefault(key: string): Promise<RegistryReadResult> {
+    const cached = this.cache.get(key);
+    if (cached && cached.expiresAt > this.now()) {
+      return cached.result;
+    }
+    const result = await this.inner.readDefault(key);
+    // Do not cache a missing reg.exe / timeout: another attempt may succeed.
+    if (result.ok || result.reason === "not-found") {
+      this.cache.set(key, { expiresAt: this.now() + this.ttlMs, result });
+    }
+    return result;
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+}
+
 /**
  * reg.exe writes in the active console code page when its output is
  * redirected. On Chinese Windows that is CP936 (GBK); GB18030 is a superset.

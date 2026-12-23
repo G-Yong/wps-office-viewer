@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { expandEnvironmentVariables, splitWindowsCommandLine } from "./commandLine";
 import type { RegistryReader } from "./winRegistry";
-import { WindowsRegistryReader } from "./winRegistry";
+import { CachingRegistryReader, WindowsRegistryReader } from "./winRegistry";
 
 export type WpsModule = "wps" | "et" | "wpp";
 
@@ -18,10 +18,32 @@ interface WpsExtensionInfo {
 const EXTENSION_INFO: Readonly<Record<string, WpsExtensionInfo>> = {
   ".doc": { module: "wps", legacyExe: "wps.exe", progIds: ["WPS.Doc.6"] },
   ".docx": { module: "wps", legacyExe: "wps.exe", progIds: ["WPS.Docx.6"] },
+  ".docm": { module: "wps", legacyExe: "wps.exe", progIds: ["WPS.Docm.6"] },
+  ".dot": { module: "wps", legacyExe: "wps.exe", progIds: ["WPS.Dot.6"] },
+  ".dotx": { module: "wps", legacyExe: "wps.exe", progIds: ["WPS.Dotx.6"] },
+  ".dotm": { module: "wps", legacyExe: "wps.exe", progIds: ["WPS.Dotm.6"] },
+  ".rtf": { module: "wps", legacyExe: "wps.exe", progIds: ["WPS.RTF.6"] },
+  ".wps": { module: "wps", legacyExe: "wps.exe", progIds: ["KWPS.Document.9"] },
+  ".wpt": { module: "wps", legacyExe: "wps.exe", progIds: ["KWPS.Template.9"] },
   ".xls": { module: "et", legacyExe: "et.exe", progIds: ["ET.Xls.6"] },
   ".xlsx": { module: "et", legacyExe: "et.exe", progIds: ["ET.Xlsx.6"] },
+  ".xlsm": { module: "et", legacyExe: "et.exe", progIds: ["ET.Xlsm.6"] },
+  ".xlsb": { module: "et", legacyExe: "et.exe", progIds: ["ET.Xlsb.6"] },
+  ".xlt": { module: "et", legacyExe: "et.exe", progIds: ["ET.Xlt.6"] },
+  ".xltm": { module: "et", legacyExe: "et.exe", progIds: ["ET.Xlt.6"] },
+  ".et": { module: "et", legacyExe: "et.exe", progIds: ["KET.Workbook.9"] },
+  ".ett": { module: "et", legacyExe: "et.exe", progIds: ["KET.Template.9"] },
   ".ppt": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.PPT.6"] },
   ".pptx": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.PPTX.6"] },
+  ".pptm": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.PPTM.6"] },
+  ".pps": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.PPT.6"] },
+  ".ppsx": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.PPSX.6"] },
+  ".ppsm": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.PPSM.6"] },
+  ".pot": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.POT.6"] },
+  ".potx": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.POTX.6"] },
+  ".potm": { module: "wpp", legacyExe: "wpp.exe", progIds: ["WPP.POTM.6"] },
+  ".dps": { module: "wpp", legacyExe: "wpp.exe", progIds: ["KWPP.Presentation.9"] },
+  ".dpt": { module: "wpp", legacyExe: "wpp.exe", progIds: ["KWPP.Template.9"] },
 };
 
 export const SUPPORTED_WPS_EXTENSIONS: readonly string[] = Object.freeze(Object.keys(EXTENSION_INFO));
@@ -44,6 +66,7 @@ export type LaunchState =
   | "started"
   | "completed"
   | "ready"
+  | "duplicate"
   | "failed";
 
 export interface LaunchStatus {
@@ -72,6 +95,7 @@ const APP_PATH_ROOTS = [
   "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths",
 ];
 const APP_PATH_EXECUTABLES = ["wps.exe", "et.exe", "wpp.exe"];
+const defaultRegistry: RegistryReader = new CachingRegistryReader(new WindowsRegistryReader());
 
 function defaultFileExists(candidate: string): boolean {
   try {
@@ -88,6 +112,8 @@ function looksLikeWpsProgId(progId: string): boolean {
     id.startsWith("wps.") ||
     id.startsWith("wpp.") ||
     id.startsWith("kwps.") ||
+    id.startsWith("ket.") ||
+    id.startsWith("kwpp.") ||
     id.includes("kingsoft")
   );
 }
@@ -343,8 +369,10 @@ function planFromLocalInstall(
 /**
  * Resolve how to open filePath with WPS.
  *
- * Order: explicit setting, Windows registry file association, registry
- * App Paths, then the local %LOCALAPPDATA% installation directory.
+ * Order: Windows registry file association, registry App Paths, explicit
+ * fallback setting, then the local %LOCALAPPDATA% installation directory.
+ * Registry data is preferred because it always follows the currently active
+ * WPS version, including after an in-place upgrade.
  */
 export async function resolveWpsLaunchPlan(
   filePath: string,
@@ -362,6 +390,9 @@ export async function resolveWpsLaunchPlan(
   }
 
   const platform = options.platform ?? process.platform;
+  if (platform !== "win32") {
+    return { ok: false, message: "WPS 启动器目前仅支持 Windows。", details };
+  }
   const env = options.env ?? process.env;
   const fileExists = options.fileExists ?? defaultFileExists;
   if (!fileExists(filePath)) {
@@ -375,29 +406,28 @@ export async function resolveWpsLaunchPlan(
     fileExists,
     details
   );
-  if (configuredPlan) {
-    return { ok: true, plan: configuredPlan, notes: details };
+
+  const registry = options.registry ?? defaultRegistry;
+  const associationPlan = await planFromRegistryAssociation(
+    ext,
+    info,
+    filePath,
+    registry,
+    fileExists,
+    env,
+    details
+  );
+  if (associationPlan) {
+    return { ok: true, plan: associationPlan, notes: details };
   }
 
-  if (platform === "win32") {
-    const registry = options.registry ?? new WindowsRegistryReader();
-    const associationPlan = await planFromRegistryAssociation(
-      ext,
-      info,
-      filePath,
-      registry,
-      fileExists,
-      env,
-      details
-    );
-    if (associationPlan) {
-      return { ok: true, plan: associationPlan, notes: details };
-    }
+  const appPathPlan = await planFromRegistryAppPaths(info, filePath, registry, fileExists, env, details);
+  if (appPathPlan) {
+    return { ok: true, plan: appPathPlan, notes: details };
+  }
 
-    const appPathPlan = await planFromRegistryAppPaths(info, filePath, registry, fileExists, env, details);
-    if (appPathPlan) {
-      return { ok: true, plan: appPathPlan, notes: details };
-    }
+  if (configuredPlan) {
+    return { ok: true, plan: configuredPlan, notes: details };
   }
 
   const localPlan = planFromLocalInstall(info, filePath, env, fileExists, details);
@@ -408,7 +438,7 @@ export async function resolveWpsLaunchPlan(
   return {
     ok: false,
     message:
-      "未找到可用的 WPS。请确认已安装 WPS，或在设置 wpsOfficeViewer.wpsOffice6Path 中填写包含 wps.exe 的 office6 文件夹。",
+      "未找到可用的 WPS。请确认已安装 WPS，或点击“选择 WPS 安装目录”指定包含 office6 的目录。",
     details,
   };
 }
